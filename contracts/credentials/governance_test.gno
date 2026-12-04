@@ -1,6 +1,9 @@
 package credentials
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func TestTwoApprovalsAreInsufficient(cur realm, t *testing.T) {
     deployer := testAddress("two-deploy")
@@ -846,4 +849,434 @@ func TestGovernanceDisablesIssuerWithoutRevokingCredentials(cur realm, t *testin
     if credentials["gov-keep-credential"].Revoked {
         t.Fatal("existing credential should remain unrevoked")
     }
+}
+
+func TestRecoveryFreezeStartsAfterSecondApproval(cur realm, t *testing.T) {
+	deployer := testAddress("recovery-deploy")
+	admin1 := testAddress("recovery-admin-one")
+	admin2 := testAddress("recovery-admin-two")
+	admin3 := testAddress("recovery-admin-three")
+	guardian1 := testAddress("rec-guardian-one")
+	guardian2 := testAddress("rec-guardian-two")
+	guardian3 := testAddress("rec-guardian-three")
+
+	admin = deployer
+	governanceInitialized = false
+	administrators = [3]address{}
+	recoveryGuardians = [3]address{}
+	nextProposalID = 0
+	proposals = map[ProposalID]*GovernanceProposal{}
+	recoveryRequest = RecoveryRequest{}
+
+	testing.SetRealm(testing.NewUserRealm(deployer))
+	SetupGovernance(
+		cross(cur),
+		[3]address{admin1, admin2, admin3},
+		[3]address{guardian1, guardian2, guardian3},
+	)
+
+	newAdmins := [3]address{
+		testAddress("rec-new-admin-one"),
+		testAddress("rec-new-admin-two"),
+		testAddress("rec-new-admin-three"),
+	}
+
+	testing.SetRealm(testing.NewUserRealm(guardian1))
+	StartRecovery(cross(cur), newAdmins)
+
+	if recoveryFreezeActive() {
+		t.Fatal("freeze must not start after only one guardian approval")
+	}
+
+	testing.SetRealm(testing.NewUserRealm(guardian2))
+	ApproveRecovery(cross(cur))
+
+	if !recoveryFreezeActive() {
+		t.Fatal("freeze should start after the second guardian approval")
+	}
+
+	testing.SetRealm(testing.NewUserRealm(guardian3))
+	expectPanic(t, func() {
+		ApproveRecovery(cross(cur))
+	})
+}
+func TestAdministratorActionsBlockedDuringRecoveryFreeze(cur realm, t *testing.T) {
+	deployer := testAddress("freeze-deployer")
+	admin1 := testAddress("freeze-admin-one")
+	admin2 := testAddress("freeze-admin-two")
+	admin3 := testAddress("freeze-admin-three")
+	guardian1 := testAddress("fr-guardian-one")
+	guardian2 := testAddress("fr-guardian-two")
+	guardian3 := testAddress("fr-guardian-three")
+	issuer := testAddress("freeze-issuer")
+
+	admin = deployer
+	governanceInitialized = false
+	administrators = [3]address{}
+	recoveryGuardians = [3]address{}
+	nextProposalID = 0
+	proposals = map[ProposalID]*GovernanceProposal{}
+	recoveryRequest = RecoveryRequest{}
+
+	testing.SetRealm(testing.NewUserRealm(deployer))
+	SetupGovernance(
+		cross(cur),
+		[3]address{admin1, admin2, admin3},
+		[3]address{guardian1, guardian2, guardian3},
+	)
+
+	// Register an issuer and create a pending proposal before recovery.
+	testing.SetRealm(testing.NewUserRealm(issuer))
+	RequestIssuer(cross(cur), "Freeze Test Issuer")
+
+	testing.SetRealm(testing.NewUserRealm(admin1))
+	proposalID := CreateIssuerProposal(
+		cross(cur),
+		ActionApproveIssuer,
+		issuer,
+		false,
+	)
+
+	// Start recovery and obtain the second guardian approval.
+	newAdmins := [3]address{
+		testAddress("fr-new-admin-one"),
+		testAddress("fr-new-admin-two"),
+		testAddress("fr-new-admin-three"),
+	}
+
+	testing.SetRealm(testing.NewUserRealm(guardian1))
+	StartRecovery(cross(cur), newAdmins)
+
+	testing.SetRealm(testing.NewUserRealm(guardian2))
+	ApproveRecovery(cross(cur))
+
+	// All three administrator actions must now be blocked.
+	testing.SetRealm(testing.NewUserRealm(admin1))
+
+	expectPanic(t, func() {
+		CreateIssuerProposal(
+			cross(cur),
+			ActionApproveIssuer,
+			issuer,
+			false,
+		)
+	})
+
+	expectPanic(t, func() {
+		ApproveProposal(cross(cur), proposalID)
+	})
+
+	expectPanic(t, func() {
+		ExecuteProposal(cross(cur), proposalID)
+	})
+}
+func TestRecoveryExecutesAfterSecurityDelay(cur realm, t *testing.T) {
+	deployer := testAddress("exec-deployer")
+	admin1 := testAddress("exec-admin-one")
+	admin2 := testAddress("exec-admin-two")
+	admin3 := testAddress("exec-admin-three")
+	guardian1 := testAddress("exec-guardian-one")
+	guardian2 := testAddress("exec-guardian-two")
+	guardian3 := testAddress("exec-guardian-three")
+	issuer := testAddress("exec-issuer")
+
+	admin = deployer
+	governanceInitialized = false
+	administrators = [3]address{}
+	recoveryGuardians = [3]address{}
+	nextProposalID = 0
+	proposals = map[ProposalID]*GovernanceProposal{}
+	recoveryRequest = RecoveryRequest{}
+
+	testing.SetRealm(testing.NewUserRealm(deployer))
+	SetupGovernance(
+		cross(cur),
+		[3]address{admin1, admin2, admin3},
+		[3]address{guardian1, guardian2, guardian3},
+	)
+
+	// Create a pending proposal before recovery.
+	testing.SetRealm(testing.NewUserRealm(issuer))
+	RequestIssuer(cross(cur), "Execution Test Issuer")
+
+	testing.SetRealm(testing.NewUserRealm(admin1))
+	proposalID := CreateIssuerProposal(
+		cross(cur),
+		ActionApproveIssuer,
+		issuer,
+		false,
+	)
+
+	// Start recovery and obtain two guardian approvals.
+	newAdmins := [3]address{
+		testAddress("exec-new-admin-one"),
+		testAddress("exec-new-admin-two"),
+		testAddress("exec-new-admin-three"),
+	}
+
+	testing.SetRealm(testing.NewUserRealm(guardian1))
+	StartRecovery(cross(cur), newAdmins)
+
+	testing.SetRealm(testing.NewUserRealm(guardian2))
+	ApproveRecovery(cross(cur))
+
+	// Execution must fail before the seven-day delay.
+	expectPanic(t, func() {
+		ExecuteRecovery(cross(cur))
+	})
+
+	// Move the execution threshold back for this test.
+	// This simulates the passage of the seven-day delay.
+	recoveryRequest.ExecuteAfter = recoveryRequest.ApprovedAt
+
+	// Recovery execution is permissionless.
+	testing.SetRealm(testing.NewUserRealm(issuer))
+	ExecuteRecovery(cross(cur))
+
+	// Verify that the replacement administrators are active.
+	for i := 0; i < 3; i++ {
+		if administrators[i] != newAdmins[i] {
+			t.Fatal("replacement administrator was not installed")
+		}
+	}
+
+	// Verify that the previous proposal was cancelled.
+	if proposals[proposalID].Status != ProposalCancelled {
+		t.Fatal("old pending proposal was not cancelled")
+	}
+
+	if !recoveryRequest.Executed {
+		t.Fatal("recovery should be marked as executed")
+	}
+
+	if recoveryRequest.Active {
+		t.Fatal("recovery should no longer be active")
+	}
+
+	if !isAdministrator(newAdmins[0]) {
+		t.Fatal("new administrator was not recognized")
+	}
+
+	if isAdministrator(admin1) {
+		t.Fatal("old administrator should no longer be recognized")
+	}
+}
+func TestRecoveryCancellationRequiresTwoGuardians(cur realm, t *testing.T) {
+	deployer := testAddress("cancel-deployer")
+	admin1 := testAddress("cancel-admin-one")
+	admin2 := testAddress("cancel-admin-two")
+	admin3 := testAddress("cancel-admin-three")
+	guardian1 := testAddress("can-guardian-one")
+    guardian2 := testAddress("can-guardian-two")
+    guardian3 := testAddress("can-guardian-three")
+
+	admin = deployer
+	governanceInitialized = false
+	administrators = [3]address{}
+	recoveryGuardians = [3]address{}
+	nextProposalID = 0
+	proposals = map[ProposalID]*GovernanceProposal{}
+	recoveryRequest = RecoveryRequest{}
+
+	testing.SetRealm(testing.NewUserRealm(deployer))
+	SetupGovernance(
+		cross(cur),
+		[3]address{admin1, admin2, admin3},
+		[3]address{guardian1, guardian2, guardian3},
+	)
+
+	newAdmins := [3]address{
+	testAddress("can-new-admin-one"),
+	testAddress("can-new-admin-two"),
+	testAddress("can-new-admin-three"),
+}
+
+	testing.SetRealm(testing.NewUserRealm(guardian1))
+	StartRecovery(cross(cur), newAdmins)
+
+	testing.SetRealm(testing.NewUserRealm(guardian2))
+	ApproveRecovery(cross(cur))
+
+	if !recoveryFreezeActive() {
+		t.Fatal("recovery freeze should be active")
+	}
+
+	// The first cancellation approval must not cancel recovery.
+	testing.SetRealm(testing.NewUserRealm(guardian1))
+	ApproveRecoveryCancellation(cross(cur))
+
+	if !recoveryRequest.Active {
+		t.Fatal("one guardian must not cancel recovery")
+	}
+
+	if !recoveryFreezeActive() {
+		t.Fatal("freeze should remain active after one cancellation approval")
+	}
+
+	// The second distinct guardian approval must cancel recovery.
+	testing.SetRealm(testing.NewUserRealm(guardian3))
+	ApproveRecoveryCancellation(cross(cur))
+
+	if recoveryRequest.Active {
+		t.Fatal("recovery should be inactive after two cancellation approvals")
+	}
+
+	if !recoveryRequest.Cancelled {
+		t.Fatal("recovery should be marked as cancelled")
+	}
+
+	if recoveryFreezeActive() {
+		t.Fatal("freeze should be lifted after recovery cancellation")
+	}
+}
+func TestExpiredRecoveryCanBeReplaced(cur realm, t *testing.T) {
+	deployer := testAddress("expiry-deployer")
+	admin1 := testAddress("expiry-admin-one")
+	admin2 := testAddress("expiry-admin-two")
+	admin3 := testAddress("expiry-admin-three")
+	guardian1 := testAddress("exp-guardian-one")
+	guardian2 := testAddress("exp-guardian-two")
+	guardian3 := testAddress("exp-guardian-three")
+
+	admin = deployer
+	governanceInitialized = false
+	administrators = [3]address{}
+	recoveryGuardians = [3]address{}
+	nextProposalID = 0
+	proposals = map[ProposalID]*GovernanceProposal{}
+	recoveryRequest = RecoveryRequest{}
+
+	testing.SetRealm(testing.NewUserRealm(deployer))
+	SetupGovernance(
+		cross(cur),
+		[3]address{admin1, admin2, admin3},
+		[3]address{guardian1, guardian2, guardian3},
+	)
+
+		firstAdmins := [3]address{
+		testAddress("exp-first-one"),
+		testAddress("exp-first-two"),
+		testAddress("exp-first-three"),
+	}
+
+	testing.SetRealm(testing.NewUserRealm(guardian1))
+	StartRecovery(cross(cur), firstAdmins)
+
+	testing.SetRealm(testing.NewUserRealm(guardian2))
+	ApproveRecovery(cross(cur))
+
+	if !recoveryFreezeActive() {
+		t.Fatal("freeze should be active after two approvals")
+	}
+
+	// Simulate the 14-day expiry.
+	recoveryRequest.ExpiresAt = time.Now().Unix() - 1
+
+	if recoveryFreezeActive() {
+		t.Fatal("freeze should end after recovery expires")
+	}
+
+	// Expired recovery must not execute.
+	expectPanic(t, func() {
+		ExecuteRecovery(cross(cur))
+	})
+
+	// A new recovery request should now be accepted.
+	secondAdmins := [3]address{
+	testAddress("exp-second-one"),
+	testAddress("exp-second-two"),
+	testAddress("exp-second-three"),
+}
+
+	testing.SetRealm(testing.NewUserRealm(guardian3))
+	StartRecovery(cross(cur), secondAdmins)
+
+	if !recoveryRequest.Active {
+		t.Fatal("new recovery request should be active")
+	}
+
+	if recoveryRequest.ApprovedAt != 0 {
+		t.Fatal("new recovery request should start without two approvals")
+	}
+}
+func TestRecoveryRejectsDuplicateGuardianApprovals(cur realm, t *testing.T) {
+    guardian1 := testAddress("dup-guardian-one")
+    guardian2 := testAddress("dup-guardian-two")
+    admin1 := testAddress("dup-admin-one")
+    admin2 := testAddress("dup-admin-two")
+    admin3 := testAddress("dup-admin-three")
+
+    admin = testAddress("dup-deployer")
+    governanceInitialized = false
+    administrators = [3]address{}
+    recoveryGuardians = [3]address{}
+    recoveryRequest = RecoveryRequest{}
+
+    testing.SetRealm(testing.NewUserRealm(admin))
+    SetupGovernance(
+        cross(cur),
+        [3]address{admin1, admin2, admin3},
+        [3]address{guardian1, guardian2, testAddress("dup-guardian-three")},
+    )
+
+    newAdmins := [3]address{
+        testAddress("dup-new-admin-one"),
+        testAddress("dup-new-admin-two"),
+        testAddress("dup-new-admin-three"),
+    }
+
+    testing.SetRealm(testing.NewUserRealm(guardian1))
+    StartRecovery(cross(cur), newAdmins)
+
+    testing.SetRealm(testing.NewUserRealm(guardian2))
+    ApproveRecovery(cross(cur))
+
+    // Simulate corrupted approval storage.
+    recoveryRequest.Approvals[1] = recoveryRequest.Approvals[0]
+    recoveryRequest.ExecuteAfter = recoveryRequest.ApprovedAt
+
+    expectPanic(t, func() {
+        ExecuteRecovery(cross(cur))
+    })
+}
+func TestRecoveryRejectsUnregisteredGuardianApproval(cur realm, t *testing.T) {
+    guardian1 := testAddress("unreg-guardian-one")
+    guardian2 := testAddress("unreg-guardian-two")
+    guardian3 := testAddress("unreg-guardian-three")
+    admin1 := testAddress("unreg-admin-one")
+    admin2 := testAddress("unreg-admin-two")
+    admin3 := testAddress("unreg-admin-three")
+
+    admin = testAddress("unreg-deployer")
+    governanceInitialized = false
+    administrators = [3]address{}
+    recoveryGuardians = [3]address{}
+    recoveryRequest = RecoveryRequest{}
+
+    testing.SetRealm(testing.NewUserRealm(admin))
+    SetupGovernance(
+        cross(cur),
+        [3]address{admin1, admin2, admin3},
+        [3]address{guardian1, guardian2, guardian3},
+    )
+
+    newAdmins := [3]address{
+        testAddress("unreg-new-admin-one"),
+        testAddress("unreg-new-admin-two"),
+        testAddress("unreg-new-three"),
+    }
+
+    testing.SetRealm(testing.NewUserRealm(guardian1))
+    StartRecovery(cross(cur), newAdmins)
+
+    testing.SetRealm(testing.NewUserRealm(guardian2))
+    ApproveRecovery(cross(cur))
+
+    // Simulate corrupted approval storage.
+    recoveryRequest.Approvals[1] = testAddress("unreg-outsider")
+    recoveryRequest.ExecuteAfter = recoveryRequest.ApprovedAt
+
+    expectPanic(t, func() {
+        ExecuteRecovery(cross(cur))
+    })
 }
