@@ -978,13 +978,16 @@ func TestRecoveryExecutesAfterSecurityDelay(cur realm, t *testing.T) {
 	guardian2 := testAddress("exec-guardian-two")
 	guardian3 := testAddress("exec-guardian-three")
 	issuer := testAddress("exec-issuer")
-
+	preservedIssuer := testAddress("preserved-issuer")
+	holder := testAddress("preserved-holder")
 	admin = deployer
 	governanceInitialized = false
 	administrators = [3]address{}
 	recoveryGuardians = [3]address{}
 	nextProposalID = 0
 	proposals = map[ProposalID]*GovernanceProposal{}
+	issuers = map[address]*Issuer{}
+	credentials = map[string]*Credential{}
 	recoveryRequest = RecoveryRequest{}
 
 	testing.SetRealm(testing.NewUserRealm(deployer))
@@ -993,6 +996,18 @@ func TestRecoveryExecutesAfterSecurityDelay(cur realm, t *testing.T) {
 		[3]address{admin1, admin2, admin3},
 		[3]address{guardian1, guardian2, guardian3},
 	)
+	issuers[preservedIssuer] = &Issuer{
+		Address: preservedIssuer,
+		Name:    "Preserved Issuer",
+		Active:  true,
+	}
+
+	credentials["recovery-preserve"] = &Credential{
+		ID:      "recovery-preserve",
+		Issuer:  preservedIssuer,
+		Holder:  holder,
+		Revoked: false,
+	}
 
 	// Create a pending proposal before recovery.
 	testing.SetRealm(testing.NewUserRealm(issuer))
@@ -1042,6 +1057,22 @@ func TestRecoveryExecutesAfterSecurityDelay(cur realm, t *testing.T) {
 	// Verify that the previous proposal was cancelled.
 	if proposals[proposalID].Status != ProposalCancelled {
 		t.Fatal("old pending proposal was not cancelled")
+	}
+
+	// Verify that recovery preserves issuer and credential records.
+	if issuers[preservedIssuer] == nil || !issuers[preservedIssuer].Active {
+		t.Fatal("recovery should preserve the existing issuer")
+	}
+	credential := credentials["recovery-preserve"]
+	if credential == nil {
+		t.Fatal("recovery should preserve the existing credential")
+	}
+
+	if credential.ID != "recovery-preserve" ||
+		credential.Issuer != preservedIssuer ||
+		credential.Holder != holder ||
+		credential.Revoked {
+		t.Fatal("recovery should not modify the existing credential")
 	}
 
 	if !recoveryRequest.Executed {
@@ -1278,4 +1309,118 @@ func TestRecoveryRejectsUnregisteredGuardianApproval(cur realm, t *testing.T) {
 	expectPanic(t, func() {
 		ExecuteRecovery(cross(cur))
 	})
+}
+
+func TestRecoveryWithdrawalRules(cur realm, t *testing.T) {
+	deployer := testAddress("withdraw-deployer")
+	admin1 := testAddress("withdraw-admin-one")
+	admin2 := testAddress("withdraw-admin-two")
+	admin3 := testAddress("withdraw-admin-three")
+	guardian1 := testAddress("wd-guardian-one")
+	guardian2 := testAddress("wd-guardian-two")
+	guardian3 := testAddress("wd-guardian-three")
+
+	admin = deployer
+	governanceInitialized = false
+	administrators = [3]address{}
+	recoveryGuardians = [3]address{}
+	recoveryRequest = RecoveryRequest{}
+
+	testing.SetRealm(testing.NewUserRealm(deployer))
+	SetupGovernance(
+		cross(cur),
+		[3]address{admin1, admin2, admin3},
+		[3]address{guardian1, guardian2, guardian3},
+	)
+
+	newAdmins := [3]address{
+		testAddress("withdraw-new-one"),
+		testAddress("withdraw-new-two"),
+		testAddress("withdraw-new-three"),
+	}
+
+	testing.SetRealm(testing.NewUserRealm(guardian1))
+	StartRecovery(cross(cur), newAdmins)
+
+	// Another guardian cannot withdraw the request.
+	testing.SetRealm(testing.NewUserRealm(guardian2))
+	expectPanic(t, func() {
+		WithdrawRecovery(cross(cur))
+	})
+
+	// The initiating guardian can withdraw before the second approval.
+	testing.SetRealm(testing.NewUserRealm(guardian1))
+	WithdrawRecovery(cross(cur))
+
+	if !recoveryRequest.Cancelled || recoveryRequest.Active {
+		t.Fatal("recovery should be cancelled and inactive after withdrawal")
+	}
+
+	// A withdrawn recovery cannot execute.
+	expectPanic(t, func() {
+		ExecuteRecovery(cross(cur))
+	})
+
+	// Start a second recovery request.
+	testing.SetRealm(testing.NewUserRealm(guardian1))
+	StartRecovery(cross(cur), newAdmins)
+
+	// Obtain the second guardian approval.
+	testing.SetRealm(testing.NewUserRealm(guardian2))
+	ApproveRecovery(cross(cur))
+
+	// Withdrawal must be rejected after the second approval.
+	testing.SetRealm(testing.NewUserRealm(guardian1))
+	expectPanic(t, func() {
+		WithdrawRecovery(cross(cur))
+	})
+
+	if !recoveryFreezeActive() {
+		t.Fatal("recovery freeze should remain active after rejected withdrawal")
+	}
+}
+func TestRecoveryRejectsGuardianAsReplacementAdmin(cur realm, t *testing.T) {
+	deployer := testAddress("corrupt-deployer")
+	admin1 := testAddress("corrupt-admin-one")
+	admin2 := testAddress("corrupt-admin-two")
+	admin3 := testAddress("corrupt-admin-three")
+	guardian1 := testAddress("corrupt-guardian-one")
+	guardian2 := testAddress("corrupt-guardian-two")
+	guardian3 := testAddress("corrupt-guard-three")
+	admin = deployer
+	governanceInitialized = false
+	administrators = [3]address{}
+	recoveryGuardians = [3]address{}
+	recoveryRequest = RecoveryRequest{}
+
+	testing.SetRealm(testing.NewUserRealm(deployer))
+	SetupGovernance(
+		cross(cur),
+		[3]address{admin1, admin2, admin3},
+		[3]address{guardian1, guardian2, guardian3},
+	)
+
+	newAdmins := [3]address{
+		testAddress("corrupt-new-one"),
+		testAddress("corrupt-new-two"),
+		testAddress("corrupt-new-three"),
+	}
+
+	testing.SetRealm(testing.NewUserRealm(guardian1))
+	StartRecovery(cross(cur), newAdmins)
+
+	testing.SetRealm(testing.NewUserRealm(guardian2))
+	ApproveRecovery(cross(cur))
+
+	// Simulate corrupted replacement administrator storage.
+	recoveryRequest.ProposedAdmins[0] = guardian3
+	recoveryRequest.ExecuteAfter = recoveryRequest.ApprovedAt
+
+	expectPanic(t, func() {
+		ExecuteRecovery(cross(cur))
+	})
+
+	if administrators != [3]address{admin1, admin2, admin3} {
+		t.Fatal("invalid recovery must not replace administrators")
+	}
 }

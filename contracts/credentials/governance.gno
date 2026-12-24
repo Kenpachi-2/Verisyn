@@ -313,7 +313,7 @@ func ApproveProposal(cur realm, id ProposalID) {
 	panic("approval slots are full")
 }
 
-// / approvalCount returns the number of distinct eligible administrator approvals.
+// approvalCount returns the number of distinct eligible administrator approvals.
 func approvalCount(proposal *GovernanceProposal) int {
 	count := 0
 
@@ -547,10 +547,12 @@ func ExecuteRecovery(cur realm) {
 
 		count++
 	}
-
 	if count < recoveryApprovalThreshold {
 		panic("recovery requires two guardian approvals")
 	}
+
+	// Revalidate replacement administrators before installing them.
+	validateRecoveryAdmins(recoveryRequest.ProposedAdmins)
 
 	// Replace the administrator set.
 	administrators = recoveryRequest.ProposedAdmins
