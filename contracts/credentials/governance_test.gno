@@ -1021,6 +1021,16 @@ func TestRecoveryExecutesAfterSecurityDelay(cur realm, t *testing.T) {
 		false,
 	)
 
+	// Fully approve the proposal before recovery begins.
+	testing.SetRealm(testing.NewUserRealm(admin1))
+	ApproveProposal(cross(cur), proposalID)
+
+	testing.SetRealm(testing.NewUserRealm(admin2))
+	ApproveProposal(cross(cur), proposalID)
+
+	testing.SetRealm(testing.NewUserRealm(admin3))
+	ApproveProposal(cross(cur), proposalID)
+
 	// Start recovery and obtain two guardian approvals.
 	newAdmins := [3]address{
 		testAddress("exec-new-admin-one"),
@@ -1058,6 +1068,10 @@ func TestRecoveryExecutesAfterSecurityDelay(cur realm, t *testing.T) {
 	if proposals[proposalID].Status != ProposalCancelled {
 		t.Fatal("old pending proposal was not cancelled")
 	}
+	// A fully approved proposal from the old administrators must not execute.
+	expectPanic(t, func() {
+		ExecuteProposal(cross(cur), proposalID)
+	})
 
 	// Verify that recovery preserves issuer and credential records.
 	if issuers[preservedIssuer] == nil || !issuers[preservedIssuer].Active {
@@ -1090,6 +1104,37 @@ func TestRecoveryExecutesAfterSecurityDelay(cur realm, t *testing.T) {
 	if isAdministrator(admin1) {
 		t.Fatal("old administrator should no longer be recognized")
 	}
+
+	// Old administrators must not be able to create proposals.
+	testing.SetRealm(testing.NewUserRealm(admin1))
+	expectPanic(t, func() {
+		CreateIssuerProposal(
+			cross(cur),
+			ActionApproveIssuer,
+			issuer,
+			false,
+		)
+	})
+
+	// A replacement administrator must be able to create proposals.
+	testing.SetRealm(testing.NewUserRealm(newAdmins[0]))
+	newProposalID := CreateIssuerProposal(
+		cross(cur),
+		ActionApproveIssuer,
+		issuer,
+		false,
+	)
+
+	if proposals[newProposalID] == nil ||
+		proposals[newProposalID].Status != ProposalPending {
+		t.Fatal("replacement administrator could not create a proposal")
+	}
+
+	// The original deployer must not retain direct admin privileges.
+	testing.SetRealm(testing.NewUserRealm(deployer))
+	expectPanic(t, func() {
+		ApproveIssuer(cross(cur), issuer)
+	})
 }
 func TestRecoveryCancellationRequiresTwoGuardians(cur realm, t *testing.T) {
 	deployer := testAddress("cancel-deployer")
