@@ -15,20 +15,31 @@ The package module in `gnomod.toml`, the `-pkgpath` passed to `addpkg`, and the 
 
 ## Critical administrator decision
 
-The realm's `init(cur)` function sets `admin = cur.Previous().Address()`. The deploying account therefore becomes the initial registry administrator. The administrator can approve and disable issuers.
+The realm's `init(cur)` function sets `admin = cur.Previous().Address()`. The deploying account therefore becomes the initial bootstrap administrator. This account must remain available to perform the one-time `SetupGovernance` call after deployment.
+
+`SetupGovernance` installs:
+- Three registered administrators, who govern issuer approval and disabling through proposals.
+- Three separate recovery guardians, who can authorize administrator recovery.
+
+All six addresses must be non-empty and distinct. Once governance is initialized, the deployer's direct issuer-administration privileges are disabled. Governance proposals require approval from all three registered administrators.
+
+### Administrator recovery
+
+The recovery mechanism allows the administrator set to be replaced if necessary:
+
+- One registered guardian starts recovery and counts as the first approval.
+- A second distinct guardian's approval immediately freezes administrator actions.
+- A seven-day security delay begins after the second approval.
+- Recovery can be executed by any caller after the delay and before the 14-day recovery expiry.
+- Two guardian approvals can cancel a recovery after it has received its second approval.
+- Successful recovery replaces the administrators but leaves the guardian set unchanged.
+
+The deployer must retain access to the signing wallet until `SetupGovernance` has been successfully called. The six governance addresses must be independently verified before initialization.
 
 The address embedded in the intended path is:
 
 ```text
 g1vfxnumezmdrtf3l2rncqe7p2ag2cksfcfjc4m0
-```
-
-Before proceeding, the maintainer must confirm that:
-1. They control the signing wallet for this exact address.
-2. They intend this wallet to be the long-term registry administrator.
-3. They understand that the current contract has no admin transfer, multisig, or recovery function. Losing this key could permanently prevent issuer administration.
-
-Do not deploy from a different wallet. Address-based namespaces are controlled by their address owner, and a different signer cannot deploy under this path.
 
 ## Before any deployment
 
@@ -86,8 +97,14 @@ That command signs and broadcasts a state-changing transaction. No command with 
 
 1. Save the transaction hash, block height, package path, signer address, gas used, storage deposit, and deployment date in the release record.
 2. Confirm the realm exists using the Onyx RPC and browse it at:
-   [https://onyx.testnets.gno.land/r/g1vfxnumezmdrtf3l2rncqe7p2ag2cksfcfjc4m0/credentials](https://onyx.testnets.gno.land/r/g1vfxnumezmdrtf3l2rncqe7p2ag2cksfcfjc4m0/credentials)
-3. Query `IsCredentialValid` for a deliberately nonexistent test ID and confirm it returns `false`.
-4. Only then update the frontend's live status to reflect that the realm has been deployed.
+   `https://onyx.testnets.gno.land/r/g1vfxnumezmdrtf3l2rncqe7p2ag2cksfcfjc4m0/credentials`
+3. 3. 3. Before opening issuer registration, call `SetupGovernance` from the original deployer account with three verified administrator addresses and three verified recovery guardian addresses.
 
-Deployment alone does not make Verisyn production-ready. The frontend currently checks registry validity only; document digest comparison, issuer due diligence, holder consent, secure off-chain storage, admin recovery/governance, and independent security review remain outstanding.
+The three administrators and three guardians must be six distinct addresses, independently verified before initialization.
+4. Confirm the governance initialization transaction succeeded. Record its transaction hash and the six configured public addresses in the release record.
+5. Verify that configured administrators can create governance proposals and unregistered accounts cannot.
+6. Test guardian recovery on testnet, including its approval threshold, administrator freeze, security delay, expiry, and cancellation.
+7. Query `IsCredentialValid` for a deliberately nonexistent test ID and confirm it returns `false`.
+8. Only then update the frontend's live status to reflect that the realm has been deployed and initialized.
+
+Deployment alone does not make Verisyn production-ready. The recovery mechanism does not replace an independent multisig arrangement or professional security audit. The frontend currently checks registry validity only; document digest comparison, issuer due diligence, holder consent, secure off-chain storage, independent security review, and operational governance safeguards remain outstanding.

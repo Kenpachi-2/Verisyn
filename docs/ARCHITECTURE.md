@@ -44,14 +44,17 @@ Do not store raw certificate files or personally identifying metadata on-chain. 
 
 The first realm is a deliberately small issuer and credential registry:
 
-- Deployer is the initial registry administrator.
+- Deployer is the initial bootstrap administrator and must initialize governance after deployment.
+- Governance is initialized once with three distinct administrators and three separate recovery guardians.
+- All three administrators must approve issuer governance proposals.
 - Institutions request issuer registration.
-- Administrator approves or disables issuers.
 - Approved issuers issue credentials to holder addresses.
 - Only the issuing organisation can revoke its own credentials.
 - Verifiers can read a credential and check its current validity.
 
-The initial administrator model is a testnet bootstrap mechanism, not a complete production governance design. Before mainnet, add a secure admin rotation / multisig or governance mechanism, recovery procedures, and an auditable issuer onboarding process.
+The three-administrator governance and guardian-based recovery mechanisms are implemented in the contract. Recovery allows two guardians to approve replacement administrators, triggers an immediate administrator-action freeze, and enforces a seven-day security delay. The guardian set remains unchanged after recovery.
+
+These mechanisms improve administrative resilience but do not constitute an independent security audit or replace multisig key management. Before mainnet, complete an independent security review, test recovery procedures, establish secure key-management practices, and implement an auditable issuer onboarding process.
 
 ## Planned application layers
 
