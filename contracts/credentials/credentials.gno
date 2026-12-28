@@ -1,6 +1,8 @@
 package credentials
 
-import "time"
+import (
+	"time"
+)
 
 // admin is captured from the deployer during one-time realm initialisation.
 var admin address
@@ -34,25 +36,31 @@ func init(cur realm) {
 	admin = cur.Previous().Address()
 }
 
-func requireCurrent(cur realm) {
-	if !cur.IsCurrent() {
-		panic("invalid realm context")
-	}
+func requireAdmin(cur realm) {
+        if governanceInitialized {
+                panic("direct admin actions disabled: use governance")
+        }
+
+        if cur.Previous().Address() != admin {
+                panic("permission denied: registry admin required")
+        }
 }
 
-func requireAdmin(cur realm) {
-	requireCurrent(cur)
-	if cur.Previous().Address() != admin {
-		panic("permission denied: registry admin required")
-	}
+// hasNonWhitespace checks whether a string contains a non-whitespace character.
+func hasNonWhitespace(value string) bool {
+        for _, ch := range value {
+                if ch != ' ' && ch != '\t' && ch != '\n' && ch != '\r' {
+                        return true
+                }
+        }
+        return false
 }
 
 // RequestIssuer lets an organisation request issuer status. A request is
 // inactive until the registry administrator approves it.
 func RequestIssuer(cur realm, name string) {
-	requireCurrent(cur)
 	caller := cur.Previous().Address()
-	if name == "" {
+	if !hasNonWhitespace(name) {
 		panic("issuer name is required")
 	}
 	if issuers[caller] != nil {
@@ -72,26 +80,62 @@ func ApproveIssuer(cur realm, issuerAddress address) {
 }
 
 // DisableIssuer prevents an organisation from issuing further credentials.
-// Existing credentials remain in the registry and can still be inspected.
-func DisableIssuer(cur realm, issuerAddress address) {
+// The admin chooses whether existing credentials should also be revoked.
+func DisableIssuer(cur realm, issuerAddress address, invalidateExisting bool) {
 	requireAdmin(cur)
+
 	issuer := issuers[issuerAddress]
 	if issuer == nil {
 		panic("issuer not found")
 	}
+
 	issuer.Active = false
+
+	if invalidateExisting {
+		for _, credential := range credentials {
+			if credential.Issuer == issuerAddress {
+				credential.Revoked = true
+			}
+		}
+	}
+}
+// approveIssuerInternal activates an issuer without external authorization.
+// Authorization must be enforced by the calling governance function.
+func approveIssuerInternal(issuerAddress address) {
+        issuer := issuers[issuerAddress]
+        if issuer == nil {
+                panic("issuer request not found")
+        }
+        issuer.Active = true
 }
 
+// disableIssuerInternal disables an issuer and optionally revokes credentials.
+// Authorization must be enforced by the calling governance function.
+func disableIssuerInternal(issuerAddress address, invalidateExisting bool) {
+        issuer := issuers[issuerAddress]
+        if issuer == nil {
+                panic("issuer not found")
+        }
+
+        issuer.Active = false
+
+        if invalidateExisting {
+                for _, credential := range credentials {
+                        if credential.Issuer == issuerAddress {
+                                credential.Revoked = true
+                        }
+                }
+        }
+}
 // IssueCredential records a credential digest. The actual document and
 // identifying claims must be delivered and stored off-chain.
 func IssueCredential(cur realm, id string, holder address, documentHash string, expiresAt int64) {
-	requireCurrent(cur)
 	issuerAddress := cur.Previous().Address()
 	issuer := issuers[issuerAddress]
 	if issuer == nil || !issuer.Active {
 		panic("caller is not an approved issuer")
 	}
-	if id == "" {
+	if !hasNonWhitespace(id) {
 		panic("credential ID is required")
 	}
 	if holder == address("") {
@@ -121,7 +165,6 @@ func IssueCredential(cur realm, id string, holder address, documentHash string, 
 
 // RevokeCredential can only be called by the organisation that issued it.
 func RevokeCredential(cur realm, id string) {
-	requireCurrent(cur)
 	caller := cur.Previous().Address()
 	credential := credentials[id]
 	if credential == nil {
@@ -175,19 +218,19 @@ func IsApprovedIssuer(issuerAddress address) bool {
 
 // isValidSHA256Hex validates a lowercase SHA-256 hex digest.
 func isValidSHA256Hex(value string) bool {
-	if len(value) != 64 {
-		return false
-	}
-	for i := 0; i < len(value); i++ {
-		ch := value[i]
-		if !((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f')) {
-			return false
-		}
-	}
-	return true
+        if len(value) != 64 {
+                return false
+        }
+        for i := 0; i < len(value); i++ {
+                ch := value[i]
+                if !((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f')) {
+                        return false
+                }
+        }
+        return true
 }
 
 // Render provides a minimal realm landing page.
 func Render(path string) string {
-	return "# Credora credential registry\n\nExperimental Gno realm. See the [project repository](https://github.com/Kenpachi-2/Credora) for development status and security notes.\n"
+	return "# Verisyn credential registry\n\nExperimental Gno realm. See the [project repository](https://github.com/Kenpachi-2/Verisyn) for development status and security notes.\n"
 }

@@ -29,7 +29,13 @@ The registry stores a digest, not the original document. A future credential for
 - Never commit seed phrases, private keys, wallet exports, RPC credentials, or production secrets.
 - Use a dedicated testnet wallet with no valuable assets.
 - Confirm the target chain ID and RPC endpoint before signing transactions.
-- Use a multisig or carefully governed admin process before mainnet.
+- Initialize governance immediately after deployment, before opening issuer registration. The original deployer must call `SetupGovernance` exactly once.
+- Configure three administrators and three recovery guardians. All six addresses must be non-empty, distinct, independently verified, and controlled by appropriately secured wallets.
+- Record the governance initialization transaction and all six public addresses. Verify the configuration before allowing registry use.
+- After initialization, issuer approval and disabling must go through proposals approved by all three administrators.
+- Protect guardian keys carefully. Two distinct guardian approvals trigger an immediate administrator-action freeze and a seven-day recovery delay. Recovery expires after 14 days unless executed; two guardians can approve cancellation.
+- Test the recovery process on testnet, including approval thresholds, freeze, delay, expiry, cancellation, and administrator replacement.
+- Keep the guardian set secure and independently controlled. Administrator recovery does not replace multisig or other key-management safeguards.
 - Obtain an independent review and run adversarial tests before production deployment.
 
 ## Responsible disclosure
