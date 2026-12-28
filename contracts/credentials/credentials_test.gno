@@ -2,6 +2,7 @@ package credentials
 
 import (
 	"testing"
+	"time"
 
 	"gno.land/p/nt/testutils/v0"
 )
@@ -18,15 +19,15 @@ func expectPanic(t *testing.T, fn func()) {
 }
 
 func TestAdminCapturedFromInit(cur realm, t *testing.T) {
-    expectedAdmin := cur.Previous().Address()
+	expectedAdmin := cur.Previous().Address()
 
-    if admin != expectedAdmin {
-        t.Fatalf(
-            "admin was not captured from init caller: expected %s, got %s",
-            expectedAdmin,
-            admin,
-        )
-    }
+	if admin != expectedAdmin {
+		t.Fatalf(
+			"admin was not captured from init caller: expected %s, got %s",
+			expectedAdmin,
+			admin,
+		)
+	}
 }
 
 func TestRequestIssuerCreatesInactiveRequest(cur realm, t *testing.T) {
@@ -252,6 +253,34 @@ func TestIssueCredentialRejectsMalformedDigest(cur realm, t *testing.T) {
 	expectPanic(t, func() {
 		IssueCredential(cross(cur), "CRED-BAD-DIGEST", testAddress("holder-bad-digest"), "not-a-sha256-digest", 0)
 	})
+	expectPanic(t, func() {
+		IssueCredential(
+			cross(cur),
+			"CRED-UPPERCASE-DIGEST",
+			testAddress("holder-uppercase"),
+			"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+			0,
+		)
+	})
+	expectPanic(t, func() {
+		IssueCredential(
+			cross(cur),
+			"CRED-SHORT-DIGEST",
+			testAddress("holder-short"),
+			"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			0,
+		)
+	})
+
+	expectPanic(t, func() {
+		IssueCredential(
+			cross(cur),
+			"CRED-LONG-DIGEST",
+			testAddress("holder-long"),
+			"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			0,
+		)
+	})
 }
 
 func TestIssueCredentialRejectsPastExpiry(cur realm, t *testing.T) {
@@ -321,6 +350,15 @@ func TestExpiredCredentialIsNotValid(cur realm, t *testing.T) {
 	}
 	if IsCredentialValid("CRED-EXPIRED-STATUS") {
 		t.Fatal("expired credential must not be considered valid")
+	}
+
+	credentials["CRED-EXPIRY-BOUNDARY"] = &Credential{
+		ID:        "CRED-EXPIRY-BOUNDARY",
+		ExpiresAt: time.Now().Unix(),
+	}
+
+	if IsCredentialValid("CRED-EXPIRY-BOUNDARY") {
+		t.Fatal("credential must be invalid when expiry equals current time")
 	}
 }
 
@@ -396,8 +434,8 @@ func TestAdminCanDisableIssuerWithoutRevokingExistingCredentials(cur realm, t *t
 	}
 
 	if GetCredential("CRED-KEEP-VALID").Revoked {
-    t.Fatal("existing credential should not be marked as revoked")
-}
+		t.Fatal("existing credential should not be marked as revoked")
+	}
 }
 
 func TestDisabledIssuerCannotIssueCredential(cur realm, t *testing.T) {
@@ -458,5 +496,104 @@ func TestReapprovingIssuerDoesNotRestoreRevokedCredentials(cur realm, t *testing
 
 	if !GetCredential("CRED-REAPPROVE").Revoked {
 		t.Fatal("credential must remain permanently revoked")
+	}
+}
+func TestUnknownCredentialIsNotValid(cur realm, t *testing.T) {
+	_ = cur
+
+	if IsCredentialValid("CRED-DOES-NOT-EXIST") {
+		t.Fatal("unknown credential must not be considered valid")
+	}
+}
+func TestIssueCredentialRejectsEmptyHolder(cur realm, t *testing.T) {
+	issuerAddress := testAddress("issuer-empty-holder")
+	admin = testAddress("admin-empty-holder")
+
+	testing.SetRealm(testing.NewUserRealm(issuerAddress))
+	RequestIssuer(cross(cur), "Empty Holder Institute")
+
+	testing.SetRealm(testing.NewUserRealm(admin))
+	ApproveIssuer(cross(cur), issuerAddress)
+
+	testing.SetRealm(testing.NewUserRealm(issuerAddress))
+	expectPanic(t, func() {
+		IssueCredential(
+			cross(cur),
+			"CRED-EMPTY-HOLDER",
+			address(""),
+			"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			0,
+		)
+	})
+
+	if credentials["CRED-EMPTY-HOLDER"] != nil {
+		t.Fatal("credential with empty holder must not be created")
+	}
+}
+func TestGettersReturnCopies(cur realm, t *testing.T) {
+	issuerAddress := testAddress("issuer-copy")
+	holderAddress := testAddress("holder-copy")
+	admin = testAddress("admin-copy")
+
+	testing.SetRealm(testing.NewUserRealm(issuerAddress))
+	RequestIssuer(cross(cur), "Copy Test Institute")
+
+	testing.SetRealm(testing.NewUserRealm(admin))
+	ApproveIssuer(cross(cur), issuerAddress)
+
+	testing.SetRealm(testing.NewUserRealm(issuerAddress))
+	IssueCredential(
+		cross(cur),
+		"CRED-COPY-TEST",
+		holderAddress,
+		"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		0,
+	)
+
+	issuerCopy := GetIssuer(issuerAddress)
+	issuerCopy.Name = "Modified Name"
+	issuerCopy.Active = false
+
+	credentialCopy := GetCredential("CRED-COPY-TEST")
+	credentialCopy.Holder = address("")
+	credentialCopy.Revoked = true
+
+	if issuers[issuerAddress].Name != "Copy Test Institute" ||
+		!issuers[issuerAddress].Active {
+		t.Fatal("modifying returned issuer must not change stored issuer")
+	}
+
+	if credentials["CRED-COPY-TEST"].Holder != holderAddress ||
+		credentials["CRED-COPY-TEST"].Revoked {
+		t.Fatal("modifying returned credential must not change stored credential")
+	}
+}
+func TestDisabledIssuerCanRevokeExistingCredential(cur realm, t *testing.T) {
+	issuerAddress := testAddress("issuer-dis-revoke")
+	admin = testAddress("admin-dis-revoke")
+
+	testing.SetRealm(testing.NewUserRealm(issuerAddress))
+	RequestIssuer(cross(cur), "Disabled Revocation Institute")
+
+	testing.SetRealm(testing.NewUserRealm(admin))
+	ApproveIssuer(cross(cur), issuerAddress)
+
+	testing.SetRealm(testing.NewUserRealm(issuerAddress))
+	IssueCredential(
+		cross(cur),
+		"CRED-DISABLED-REVOKE",
+		testAddress("holder-dis-revoke"),
+		"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		0,
+	)
+
+	testing.SetRealm(testing.NewUserRealm(admin))
+	DisableIssuer(cross(cur), issuerAddress, false)
+
+	testing.SetRealm(testing.NewUserRealm(issuerAddress))
+	RevokeCredential(cross(cur), "CRED-DISABLED-REVOKE")
+
+	if IsCredentialValid("CRED-DISABLED-REVOKE") {
+		t.Fatal("disabled issuer must still be able to revoke its existing credential")
 	}
 }
